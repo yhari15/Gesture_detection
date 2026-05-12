@@ -1,0 +1,56 @@
+# ROS2 colcon build artifacts
+gem_ws/build/
+gem_ws/install/
+gem_ws/log/
+
+# ROS1 catkin build artifacts
+POLARIS_GEM_Simulator/catkin_ws/build/
+POLARIS_GEM_Simulator/catkin_ws/devel/
+POLARIS_GEM_Simulator/catkin_ws/install/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Model weights / checkpoints (too large for git)
+*.pt
+*.pth
+*.bin
+*.onnx
+*.safetensors
+*.gguf
+
+# ROS bag files
+*.bag
+*.bag.active
+
+# Large compiled binaries inside cmake
+*.o
+*.a
+*.so
+*.so.*
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.cmake
+!CMakeLists.txt
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+*.env.local
+
+# Claude internal settings
+.claude/

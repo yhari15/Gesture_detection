@@ -1,0 +1,118 @@
+<?xml version="1.0"?>
+<!--
+  full_pipeline.launch  –  CS588 Team 6 complete simulator pipeline
+  ──────────────────────────────────────────────────────────────────
+  Launches the full VLM autonomous driving stack inside the POLARIS GEM simulator:
+    1. Gazebo world + GEM e4 vehicle (via gem_init.launch)
+    2. Test scenario objects + agents (via gem_test_scenarios YAML)
+    3. YOLO perception node
+    4. VLM reasoning node      (default: mock – no GPU needed)
+    5. Safety layer            (fuses YOLO + VLM)
+    6. State machine           (behavioral FSM)
+    7. Trajectory planner      (Frenet + pure-pursuit)
+
+  Usage:
+    roslaunch gem_planning full_pipeline.launch
+    roslaunch gem_planning full_pipeline.launch scenario:=01 vlm_backend:=paligemma
+    roslaunch gem_planning full_pipeline.launch scenario:=05 gui:=false
+-->
+<launch>
+
+  <!-- ── top-level args ────────────────────────────────────────────────────── -->
+  <arg name="scenario"     default="01"/>  <!-- 01-05 -->
+  <arg name="gui"          default="true"/>
+  <arg name="vehicle_name" default="e4"/>
+  <arg name="x"            default="0.0"/>
+  <arg name="y"            default="0.0"/>
+  <arg name="yaw"          default="0.0"/>
+
+  <!-- VLM args -->
+  <arg name="vlm_backend"  default="mock"/>  <!-- mock | paligemma -->
+  <arg name="vlm_model"    default="google/paligemma2-3b-ft-docci-448"/>
+
+  <!-- Planner args -->
+  <arg name="waypoint_mode" default="oval_sim"/>
+  <arg name="waypoint_file" default=""/>
+
+  <!-- Derived: world and scene YAML based on scenario number -->
+  <arg name="world_name"
+       default="$(eval 'highbay_track.world' if arg('scenario') == '05' else 'track1.world')"/>
+  <arg name="scene_yaml"
+       default="$(find gem_test_scenarios)/scenes/scenario_0$(arg scenario)_$(eval
+         {'01':'stop_sign','02':'pedestrian_crossing','03':'worker_wave_gesture',
+          '04':'worker_stop_gesture','05':'circular_loop_mixed'}[arg('scenario')]).yaml"/>
+
+  <!-- ── 1. Gazebo + vehicle + scenario objects/agents ─────────────────────── -->
+  <include file="$(find gem_launch)/launch/gem_init.launch">
+    <arg name="world_name"   value="$(arg world_name)"/>
+    <arg name="custom_scene" value="true"/>
+    <arg name="scene_yaml"   value="$(arg scene_yaml)"/>
+    <arg name="vehicle_name" value="$(arg vehicle_name)"/>
+    <arg name="x"            value="$(arg x)"/>
+    <arg name="y"            value="$(arg y)"/>
+    <arg name="yaw"          value="$(arg yaw)"/>
+    <arg name="gui"          value="$(arg gui)"/>
+  </include>
+
+  <!-- ── 2. mock_perception_publisher (gesture injection) ──────────────────── -->
+  <node pkg="gem_test_scenarios" type="mock_perception_publisher.py"
+        name="mock_perception" output="screen"
+        unless="$(eval arg('vlm_backend') != 'mock')">
+    <param name="scenario_type" value="$(eval
+      {'01':'stop_sign','02':'pedestrian_crossing','03':'worker_wave',
+       '04':'worker_stop','05':'circular_loop'}[arg('scenario')])"/>
+    <param name="trigger_delay" value="5.0"/>
+    <param name="loop"          value="true"/>
+    <param name="publish_rate"  value="5.0"/>
+  </node>
+
+  <!-- ── 3. YOLO node ──────────────────────────────────────────────────────── -->
+  <node pkg="gem_perception" type="yolo_node.py"
+        name="yolo_node" output="screen">
+    <param name="camera_topic" value="/oak/rgb/image_raw"/>
+    <param name="model"        value="yolov8m.pt"/>
+    <param name="confidence"   value="0.45"/>
+    <param name="image_w"      value="1152"/>
+    <param name="image_h"      value="720"/>
+    <param name="hfov_rad"     value="1.5708"/>
+  </node>
+
+  <!-- ── 4. VLM node ───────────────────────────────────────────────────────── -->
+  <node pkg="gem_perception" type="vlm_node.py"
+        name="vlm_node" output="screen">
+    <param name="camera_topic"   value="/oak/rgb/image_raw"/>
+    <param name="backend"        value="$(arg vlm_backend)"/>
+    <param name="model_id"       value="$(arg vlm_model)"/>
+    <param name="max_new_tokens" value="5"/>
+    <param name="publish_rate"   value="2.0"/>
+  </node>
+
+  <!-- ── 5. Safety layer ───────────────────────────────────────────────────── -->
+  <node pkg="gem_planning" type="safety_layer_node.py"
+        name="safety_layer_node" output="screen"/>
+
+  <!-- ── 6. State machine ──────────────────────────────────────────────────── -->
+  <node pkg="gem_planning" type="state_machine_node.py"
+        name="state_machine_node" output="screen">
+    <param name="speed_proceed"    value="2.5"/>
+    <param name="speed_slow"       value="1.0"/>
+    <param name="speed_yield"      value="0.5"/>
+    <param name="speed_stop"       value="0.0"/>
+    <param name="min_stop_hold_s"  value="2.0"/>
+    <param name="downgrade_hold_s" value="1.5"/>
+  </node>
+
+  <!-- ── 7. Trajectory planner ─────────────────────────────────────────────── -->
+  <node pkg="gem_planning" type="trajectory_planner_node.py"
+        name="trajectory_planner_node" output="screen">
+    <param name="waypoint_mode"  value="$(arg waypoint_mode)"/>
+    <param name="waypoint_file"  value="$(arg waypoint_file)"/>
+    <param name="vehicle_name"   value="gem_$(arg vehicle_name)"/>
+    <param name="wheelbase"      value="1.75"/>
+    <param name="lookahead_base" value="3.0"/>
+    <param name="lookahead_gain" value="0.5"/>
+    <param name="max_steer"      value="0.5"/>
+    <param name="plan_rate_hz"   value="10.0"/>
+  </node>
+
+</launch>
