@@ -10,4 +10,6 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>cv_bridge</exec_depend>
+  <!-- Python packages required by Qwen2.5-VL backend (install via pip):
+       transformers>=4.49, accelerate, torch, qwen-vl-utils, pillow -->
 </package>
