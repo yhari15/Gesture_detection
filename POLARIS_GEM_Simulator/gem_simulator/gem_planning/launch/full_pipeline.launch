@@ -9,7 +9,7 @@
     4. VLM reasoning node      (default: mock – no GPU needed)
     5. Safety layer            (fuses YOLO + VLM)
     6. State machine           (behavioral FSM)
-    7. Trajectory planner      (Frenet + pure-pursuit)
+    7. Trajectory planner      (straight-forward speed relay)
 
   Usage:
     roslaunch gem_planning full_pipeline.launch
@@ -33,8 +33,8 @@
   <arg name="vlm_publish_rate"   default="2.0"/>
 
   <!-- Planner args -->
-  <arg name="waypoint_mode" default="oval_sim"/>
-  <arg name="waypoint_file" default=""/>
+  <arg name="planner_max_speed" default="3.0"/>
+  <arg name="planner_rate_hz"   default="10.0"/>
 
   <!-- Derived: world and scene YAML based on scenario number -->
   <arg name="world_name"
@@ -104,17 +104,11 @@
     <param name="downgrade_hold_s" value="1.5"/>
   </node>
 
-  <!-- ── 7. Trajectory planner ─────────────────────────────────────────────── -->
+  <!-- ── 7. Trajectory planner (straight-forward speed relay) ──────────────── -->
   <node pkg="gem_planning" type="trajectory_planner_node.py"
         name="trajectory_planner_node" output="screen">
-    <param name="waypoint_mode"  value="$(arg waypoint_mode)"/>
-    <param name="waypoint_file"  value="$(arg waypoint_file)"/>
-    <param name="vehicle_name"   value="gem_$(arg vehicle_name)"/>
-    <param name="wheelbase"      value="1.75"/>
-    <param name="lookahead_base" value="3.0"/>
-    <param name="lookahead_gain" value="0.5"/>
-    <param name="max_steer"      value="0.5"/>
-    <param name="plan_rate_hz"   value="10.0"/>
+    <param name="plan_rate_hz" value="$(arg planner_rate_hz)"/>
+    <param name="max_speed"    value="$(arg planner_max_speed)"/>
   </node>
 
 </launch>
