@@ -11,7 +11,7 @@ ROS Params
   ~camera_topic    : str   [/oak/rgb/image_raw]
   ~backend         : str   [mock]  (qwen | mock)
   ~model_id        : str   [Qwen/Qwen2.5-VL-3B-Instruct]
-  ~max_new_tokens  : int   [16]
+  ~max_new_tokens  : int   [256]
   ~crop_padding    : int   [20]
   ~gate_classes    : str   [person,stop_sign,bicycle]
   ~publish_rate    : float [2.0]
@@ -20,7 +20,7 @@ Note: Python 3.8 (Noetic default) + CPU → use backend:=mock for development.
       For GPU-equipped machine, backend:=qwen loads Qwen2.5-VL-3B-Instruct.
 """
 
-import json, time, threading
+import json, re, time, threading
 import rospy
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
@@ -100,17 +100,46 @@ class _MockBackend:
         return "PROCEED"
 
 
-_PROMPT_PERSON = (
-    "Is this person: (A) STOP gesture, (B) SLOW wave, "
-    "(C) YIELD crossing, (D) PROCEED not blocking? "
-    "Reply: STOP SLOW YIELD or PROCEED."
+_PROMPT_JSON = (
+    "Act as an autonomous driving safety system. [json caption en] "
+    "Describe the scene and identify hazards. "
+    "Output a JSON object with keys: 'hazards_detected' (list), "
+    "'reasoning' (string), and 'action' ('STOP'/'SLOW'/'PROCEED')."
 )
-_PROMPT_SIGN = "Is this a stop sign? If yes: STOP. Otherwise: PROCEED."
-_LABEL_MAP   = {
-    "stop": "STOP", "slow": "SLOW", "yield": "YIELD",
-    "proceed": "PROCEED", "a": "STOP", "b": "SLOW",
-    "c": "YIELD", "d": "PROCEED", "yes": "STOP", "no": "PROCEED",
-}
+_VALID_ACTIONS = {"STOP", "SLOW", "YIELD", "PROCEED"}
+_JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def _extract_action(raw: str) -> tuple:
+    """Return (action_label, parsed_obj_or_None). Falls back to PROCEED on parse failure."""
+    if not raw:
+        return "PROCEED", None
+    text = raw.strip()
+    # strip ```json ... ``` or ``` ... ``` fences if present
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    obj = None
+    try:
+        obj = json.loads(text)
+    except Exception:
+        m = _JSON_BLOCK_RE.search(text)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+            except Exception:
+                obj = None
+    if isinstance(obj, dict):
+        act = str(obj.get("action", "")).strip().upper()
+        if act in _VALID_ACTIONS:
+            return act, obj
+    # last-ditch: look for a bare keyword in the raw text
+    for kw in ("STOP", "SLOW", "YIELD", "PROCEED"):
+        if re.search(rf"\b{kw}\b", text, re.IGNORECASE):
+            return kw, obj
+    return "PROCEED", obj
 
 
 class VlmNodeRos1:
@@ -205,7 +234,6 @@ class VlmNodeRos1:
         rospy.loginfo("[vlm_node] %s @%.1fm → %s", best["class"],
                       best["distance_m"], label)
         self.pub_label.publish(label)
-        self.pub_debug.publish(label)
 
     def _query(self, frame, det):
         cx, cy, bw, bh = det["bbox"]
@@ -216,14 +244,16 @@ class VlmNodeRos1:
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
             return "PROCEED"
-        prompt = _PROMPT_SIGN if det.get("class") == "stop_sign" else _PROMPT_PERSON
         try:
-            raw = self.backend.query(crop, prompt)
+            raw = self.backend.query(crop, _PROMPT_JSON)
         except Exception as e:
             rospy.logwarn_throttle(5, "[vlm_node] query error: %s", e)
             return "PROCEED"
-        lower = raw.lower().strip().split()[0] if raw.strip() else ""
-        return _LABEL_MAP.get(lower, "PROCEED")
+        action, obj = _extract_action(raw)
+        # publish full JSON (or raw text on parse failure) for debugging/eval
+        debug_payload = json.dumps(obj) if obj is not None else raw.replace("\n", " ")[:500]
+        self.pub_debug.publish(debug_payload)
+        return action
 
     def spin(self):
         rate = rospy.Rate(20)

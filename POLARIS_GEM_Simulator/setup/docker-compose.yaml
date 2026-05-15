@@ -11,15 +11,21 @@ services:
         USER_GID: ${GID:-1000}  # Pass host GID
     stdin_open: true
     tty: true
+    # volumes:
+    #   - "/etc/group:/etc/group:ro"
+    #   - "/etc/passwd:/etc/passwd:ro"
+    #   - "/etc/shadow:/etc/shadow:ro"
+    #   - "/etc/sudoers.d:/etc/sudoers.d:ro"
+    #   - "${HOME}:/home/${USER}/host"
+    #   - "/tmp/.X11-unix:/tmp/.X11-unix:rw"
+    #   - "/dev/shm:/dev/shm"
+    # working_dir: ${CONTAINER_WD:-}
+
     volumes:
-      - "/etc/group:/etc/group:ro"
-      - "/etc/passwd:/etc/passwd:ro"
-      - "/etc/shadow:/etc/shadow:ro"
-      - "/etc/sudoers.d:/etc/sudoers.d:ro"
-      - "${HOME}:/home/${USER}/host"
+      - "../../../..:/home/Fr4nk/host"
       - "/tmp/.X11-unix:/tmp/.X11-unix:rw"
-      - "/dev/shm:/dev/shm"
-    working_dir: ${CONTAINER_WD:-}
+    working_dir: /home/Fr4nk/host
+    user: "1000:1000"
     environment:
       - DISPLAY=${DISPLAY}
       - USER=${USER}
@@ -32,7 +38,7 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-all}
     network_mode: host
     ipc: host
-    user: "${UID:-1000}:${GID:-1000}"
+    # user: "${UID:-1000}:${GID:-1000}"
     # Comment the following lines if you don't want to use Nvidia GPU
     runtime: nvidia
     deploy:
