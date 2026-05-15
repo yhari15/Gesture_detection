@@ -9,11 +9,11 @@
     4. VLM reasoning node      (default: mock – no GPU needed)
     5. Safety layer            (fuses YOLO + VLM)
     6. State machine           (behavioral FSM)
-    7. Trajectory planner      (Frenet + pure-pursuit)
+    7. Trajectory planner      (straight-forward speed relay)
 
   Usage:
     roslaunch gem_planning full_pipeline.launch
-    roslaunch gem_planning full_pipeline.launch scenario:=01 vlm_backend:=paligemma
+    roslaunch gem_planning full_pipeline.launch scenario:=01 vlm_backend:=qwen
     roslaunch gem_planning full_pipeline.launch scenario:=05 gui:=false
 -->
 <launch>
@@ -27,12 +27,14 @@
   <arg name="yaw"          default="0.0"/>
 
   <!-- VLM args -->
-  <arg name="vlm_backend"  default="mock"/>  <!-- mock | paligemma -->
-  <arg name="vlm_model"    default="google/paligemma2-3b-ft-docci-448"/>
+  <arg name="vlm_backend"      default="mock"/>  <!-- mock | qwen -->
+  <arg name="vlm_model"        default="Qwen/Qwen2.5-VL-3B-Instruct"/>
+  <arg name="vlm_max_new_tokens" default="256"/>
+  <arg name="vlm_publish_rate"   default="2.0"/>
 
   <!-- Planner args -->
-  <arg name="waypoint_mode" default="oval_sim"/>
-  <arg name="waypoint_file" default=""/>
+  <arg name="planner_max_speed" default="3.0"/>
+  <arg name="planner_rate_hz"   default="10.0"/>
 
   <!-- Derived: world and scene YAML based on scenario number -->
   <arg name="world_name"
@@ -77,14 +79,14 @@
     <param name="hfov_rad"     value="1.5708"/>
   </node>
 
-  <!-- ── 4. VLM node ───────────────────────────────────────────────────────── -->
+  <!-- ── 4. VLM node (Qwen2.5-VL-3B-Instruct by default) ───────────────────── -->
   <node pkg="gem_perception" type="vlm_node.py"
         name="vlm_node" output="screen">
     <param name="camera_topic"   value="/oak/rgb/image_raw"/>
     <param name="backend"        value="$(arg vlm_backend)"/>
     <param name="model_id"       value="$(arg vlm_model)"/>
-    <param name="max_new_tokens" value="5"/>
-    <param name="publish_rate"   value="2.0"/>
+    <param name="max_new_tokens" value="$(arg vlm_max_new_tokens)"/>
+    <param name="publish_rate"   value="$(arg vlm_publish_rate)"/>
   </node>
 
   <!-- ── 5. Safety layer ───────────────────────────────────────────────────── -->
@@ -102,17 +104,11 @@
     <param name="downgrade_hold_s" value="1.5"/>
   </node>
 
-  <!-- ── 7. Trajectory planner ─────────────────────────────────────────────── -->
+  <!-- ── 7. Trajectory planner (straight-forward speed relay) ──────────────── -->
   <node pkg="gem_planning" type="trajectory_planner_node.py"
         name="trajectory_planner_node" output="screen">
-    <param name="waypoint_mode"  value="$(arg waypoint_mode)"/>
-    <param name="waypoint_file"  value="$(arg waypoint_file)"/>
-    <param name="vehicle_name"   value="gem_$(arg vehicle_name)"/>
-    <param name="wheelbase"      value="1.75"/>
-    <param name="lookahead_base" value="3.0"/>
-    <param name="lookahead_gain" value="0.5"/>
-    <param name="max_steer"      value="0.5"/>
-    <param name="plan_rate_hz"   value="10.0"/>
+    <param name="plan_rate_hz" value="$(arg planner_rate_hz)"/>
+    <param name="max_speed"    value="$(arg planner_max_speed)"/>
   </node>
 
 </launch>

@@ -9,18 +9,18 @@ Receives YOLO detections + camera image → queries VLM → publishes
 ROS Params
 ~~~~~~~~~~
   ~camera_topic    : str   [/oak/rgb/image_raw]
-  ~backend         : str   [mock]  (paligemma | mock)
-  ~model_id        : str   [google/paligemma2-3b-ft-docci-448]
-  ~max_new_tokens  : int   [5]
+  ~backend         : str   [mock]  (qwen | mock)
+  ~model_id        : str   [Qwen/Qwen2.5-VL-3B-Instruct]
+  ~max_new_tokens  : int   [256]
   ~crop_padding    : int   [20]
   ~gate_classes    : str   [person,stop_sign,bicycle]
   ~publish_rate    : float [2.0]
 
 Note: Python 3.8 (Noetic default) + CPU → use backend:=mock for development.
-      For GPU-equipped machine, backend:=paligemma works in Noetic.
+      For GPU-equipped machine, backend:=qwen loads Qwen2.5-VL-3B-Instruct.
 """
 
-import json, time, threading
+import json, re, time, threading
 import rospy
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
@@ -35,27 +35,51 @@ except ImportError:
 
 # ── backends (same logic as ROS2 version) ─────────────────────────────────────
 
-class _PaliGemmaBackend:
+class _QwenVLBackend:
     def __init__(self, model_id, max_tok):
-        from transformers import PaliGemmaForConditionalGeneration, PaliGemmaProcessor
+        from transformers import Qwen2_5_VLForConditionalGeneration, AutoProcessor
         import torch
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.processor = PaliGemmaProcessor.from_pretrained(model_id)
-        self.model = PaliGemmaForConditionalGeneration.from_pretrained(
+        self.model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
             model_id,
-            torch_dtype=torch.bfloat16 if self.device == "cuda" else torch.float32,
-            device_map=self.device,
+            torch_dtype="auto",
+            device_map="auto",
+            trust_remote_code=True,
         ).eval()
+        self.processor = AutoProcessor.from_pretrained(model_id)
         self.max_new_tokens = max_tok
 
     def query(self, image_rgb, prompt):
         from PIL import Image as PILImage
+        from qwen_vl_utils import process_vision_info
         import torch
         pil = PILImage.fromarray(image_rgb)
-        inputs = self.processor(text=prompt, images=pil, return_tensors="pt").to(self.device)
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": pil},
+                    {"type": "text",  "text": prompt},
+                ],
+            }
+        ]
+        text = self.processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        image_inputs, video_inputs = process_vision_info(messages)
+        inputs = self.processor(
+            text=[text],
+            images=image_inputs,
+            videos=video_inputs,
+            padding=True,
+            return_tensors="pt",
+        ).to(self.device)
         with torch.no_grad():
             out = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens)
-        return self.processor.decode(out[0], skip_special_tokens=True).strip()
+        trimmed = [o[len(i):] for i, o in zip(inputs.input_ids, out)]
+        return self.processor.batch_decode(
+            trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )[0].strip()
 
 
 class _MockBackend:
@@ -76,17 +100,46 @@ class _MockBackend:
         return "PROCEED"
 
 
-_PROMPT_PERSON = (
-    "Is this person: (A) STOP gesture, (B) SLOW wave, "
-    "(C) YIELD crossing, (D) PROCEED not blocking? "
-    "Reply: STOP SLOW YIELD or PROCEED."
+_PROMPT_JSON = (
+    "Act as an autonomous driving safety system. [json caption en] "
+    "Describe the scene and identify hazards. "
+    "Output a JSON object with keys: 'hazards_detected' (list), "
+    "'reasoning' (string), and 'action' ('STOP'/'SLOW'/'PROCEED')."
 )
-_PROMPT_SIGN = "Is this a stop sign? If yes: STOP. Otherwise: PROCEED."
-_LABEL_MAP   = {
-    "stop": "STOP", "slow": "SLOW", "yield": "YIELD",
-    "proceed": "PROCEED", "a": "STOP", "b": "SLOW",
-    "c": "YIELD", "d": "PROCEED", "yes": "STOP", "no": "PROCEED",
-}
+_VALID_ACTIONS = {"STOP", "SLOW", "YIELD", "PROCEED"}
+_JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def _extract_action(raw: str) -> tuple:
+    """Return (action_label, parsed_obj_or_None). Falls back to PROCEED on parse failure."""
+    if not raw:
+        return "PROCEED", None
+    text = raw.strip()
+    # strip ```json ... ``` or ``` ... ``` fences if present
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    obj = None
+    try:
+        obj = json.loads(text)
+    except Exception:
+        m = _JSON_BLOCK_RE.search(text)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+            except Exception:
+                obj = None
+    if isinstance(obj, dict):
+        act = str(obj.get("action", "")).strip().upper()
+        if act in _VALID_ACTIONS:
+            return act, obj
+    # last-ditch: look for a bare keyword in the raw text
+    for kw in ("STOP", "SLOW", "YIELD", "PROCEED"):
+        if re.search(rf"\b{kw}\b", text, re.IGNORECASE):
+            return kw, obj
+    return "PROCEED", obj
 
 
 class VlmNodeRos1:
@@ -97,8 +150,8 @@ class VlmNodeRos1:
         cam_topic    = rospy.get_param("~camera_topic",   "/oak/rgb/image_raw")
         backend_name = rospy.get_param("~backend",        "mock")
         model_id     = rospy.get_param("~model_id",
-                                        "google/paligemma2-3b-ft-docci-448")
-        max_tok      = rospy.get_param("~max_new_tokens", 5)
+                                        "Qwen/Qwen2.5-VL-3B-Instruct")
+        max_tok      = rospy.get_param("~max_new_tokens", 16)
         self.padding = rospy.get_param("~crop_padding",   20)
         gate_str     = rospy.get_param("~gate_classes",   "person,stop_sign,bicycle")
         pub_rate     = rospy.get_param("~publish_rate",   2.0)
@@ -125,8 +178,8 @@ class VlmNodeRos1:
             rospy.loginfo("[vlm_node] using rule-based mock")
             return _MockBackend()
         try:
-            b = _PaliGemmaBackend(model_id, max_tok)
-            rospy.loginfo("[vlm_node] loaded paligemma")
+            b = _QwenVLBackend(model_id, max_tok)
+            rospy.loginfo("[vlm_node] loaded qwen2.5-vl (%s)", model_id)
             return b
         except Exception as e:
             rospy.logwarn("[vlm_node] %s – falling back to mock", e)
@@ -181,7 +234,6 @@ class VlmNodeRos1:
         rospy.loginfo("[vlm_node] %s @%.1fm → %s", best["class"],
                       best["distance_m"], label)
         self.pub_label.publish(label)
-        self.pub_debug.publish(label)
 
     def _query(self, frame, det):
         cx, cy, bw, bh = det["bbox"]
@@ -192,14 +244,16 @@ class VlmNodeRos1:
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
             return "PROCEED"
-        prompt = _PROMPT_SIGN if det.get("class") == "stop_sign" else _PROMPT_PERSON
         try:
-            raw = self.backend.query(crop, prompt)
+            raw = self.backend.query(crop, _PROMPT_JSON)
         except Exception as e:
             rospy.logwarn_throttle(5, "[vlm_node] query error: %s", e)
             return "PROCEED"
-        lower = raw.lower().strip().split()[0] if raw.strip() else ""
-        return _LABEL_MAP.get(lower, "PROCEED")
+        action, obj = _extract_action(raw)
+        # publish full JSON (or raw text on parse failure) for debugging/eval
+        debug_payload = json.dumps(obj) if obj is not None else raw.replace("\n", " ")[:500]
+        self.pub_debug.publish(debug_payload)
+        return action
 
     def spin(self):
         rate = rospy.Rate(20)
